@@ -78,17 +78,53 @@ version_gt() {
 }
 
 resolve_codex_bin() {
-  local cands=() c p best="" best_ver="0.0.0" out ver
+  local cands=() unique=() c p seen best="" best_ver="0.0.0" out ver config_path
   while IFS= read -r c; do [[ -n "$c" && -x "$c" ]] && cands+=("$c"); done < <(type -aP codex 2>/dev/null || true)
-  for p in "$HOME/.codex/packages/app-server-daemon/current/bin/codex" "$HOME/.codex/packages/standalone/current/bin/codex"; do
+  config_path=""
+  if [[ -r "$HOME/.codex/config.toml" ]]; then
+    config_path="$(awk '
+      /^[[:space:]]*CODEX_CLI_PATH[[:space:]]*=/ {
+        line = $0; sub(/^[^=]*=[[:space:]]*/, "", line)
+        quote = substr(line, 1, 1)
+        if (quote != "\"" && quote != "\047") next
+        value = ""; closed = 0
+        for (i = 2; i <= length(line); i++) {
+          ch = substr(line, i, 1)
+          if (ch == quote) { closed = 1; break }
+          if (quote == "\"" && ch == "\\") {
+            ch = substr(line, ++i, 1)
+            if (ch != "\\" && ch != "\"") { closed = 0; break }
+          }
+          value = value ch
+        }
+        rest = substr(line, i + 1)
+        if (closed && rest ~ /^[[:space:]]*(#.*)?$/) { print value; exit }
+      }
+    ' "$HOME/.codex/config.toml")"
+  fi
+  for p in "$HOME/.codex/packages/app-server-daemon/current/bin/codex" "$HOME/.codex/packages/standalone/current/bin/codex" \
+    "$config_path" \
+    /Applications/{ChatGPT,Codex}.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex \
+    /Applications/{ChatGPT,Codex}.app/Contents/Resources/codex \
+    "$HOME"/Applications/{ChatGPT,Codex}.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex \
+    "$HOME"/Applications/{ChatGPT,Codex}.app/Contents/Resources/codex; do
     [[ -x "$p" ]] && cands+=("$p")
   done
   (( ${#cands[@]} > 0 )) || return 1
-  best="${cands[0]}"
   for c in "${cands[@]}"; do
+    seen=0
+    if (( ${#unique[@]} > 0 )); then
+      for p in "${unique[@]}"; do [[ "$p" == "$c" ]] && { seen=1; break; }; done
+    fi
+    (( seen )) || unique+=("$c")
+  done
+  best="${unique[0]}"
+  for c in "${unique[@]}"; do
     out="$("$c" --version 2>/dev/null || true)"
-    ver="$(printf '%s' "$out" | sed -nE 's/.*([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -n 1)"
-    ver="${ver:-0.0.0}"
+    ver="0.0.0"
+    if [[ "$out" =~ ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
+      ver="${BASH_REMATCH[1]}"
+    fi
     if version_gt "$ver" "$best_ver"; then
       best_ver="$ver"
       best="$c"
@@ -98,7 +134,7 @@ resolve_codex_bin() {
 }
 
 CODEX_BIN="$(resolve_codex_bin || true)"
-[[ -n "$CODEX_BIN" ]] || { echo "[CODEX-WORKER] Could not locate codex executable in PATH." >&2; exit 127; }
+[[ -n "$CODEX_BIN" ]] || { echo "[CODEX-WORKER] Could not locate codex executable." >&2; exit 127; }
 
 [[ -d "$WORK_DIR" ]]  || { echo "[CODEX-WORKER] WorkDir not found: $WORK_DIR" >&2; exit 2; }
 [[ -s "$SPEC_FILE" ]] || { echo "[CODEX-WORKER] SpecFile missing or empty: $SPEC_FILE" >&2; exit 2; }
@@ -139,7 +175,9 @@ ARGS=("exec" "--cd" "$WORK_DIR" "--sandbox" "$SANDBOX" "--color" "never")
 [[ "$SKIP_GIT_CHECK" -eq 1 ]] && ARGS+=("--skip-git-repo-check")
 [[ -n "$MODEL" ]]             && ARGS+=("--model" "$MODEL")
 [[ -n "$REASONING_EFFORT" ]]  && ARGS+=("-c" "model_reasoning_effort=\"$REASONING_EFFORT\"")
-for img in "${IMAGES[@]}"; do ARGS+=("--image" "$img"); done
+if (( ${#IMAGES[@]} > 0 )); then
+  for img in "${IMAGES[@]}"; do ARGS+=("--image" "$img"); done
+fi
 ARGS+=("--output-last-message" "$SUMMARY_FILE" "-")
 
 START_TS="$(date +%s)"; EXIT_CODE=0
